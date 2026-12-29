@@ -1,0 +1,148 @@
+# 🤖 BingX Señales Bot
+
+Bot en Python que analiza **todos los futuros perpetuos USDT de BingX** y envía
+señales a **Telegram** para abrir trades **manualmente con órdenes límite**.
+Pensado para **GitHub + Railway** (24/7).
+
+## 🔒 Reglas del proyecto (no negociables)
+
+- **Solo señales**: nunca abre ni cierra órdenes. **No usa claves API de BingX**
+  (solo endpoints públicos de mercado).
+- **Sin datos inventados**: todo lo que se muestra aquí es salida real de
+  sondeos y pruebas ejecutadas.
+- **Rate limits respetados**: limitador de tokens en el cliente + backoff ante
+  429/5xx.
+- **Solo velas cerradas**: la vela en formación se descarta siempre.
+
+## 📡 Límites reales de BingX (verificados por sondeo, dic. 2026)
+
+| Hecho | Valor |
+|---|---|
+| Máx. velas por petición `klines` | **1440** (error 109400 al exceder) |
+| Rate limit público | **~300 peticiones / ventana de 10 s** por IP (cabeceras `X-RateLimit-*`) |
+| Ráfaga de prueba | 30 peticiones seguidas → todas 200, sin 429 |
+| Comisiones (contratos) | taker 0.05% / maker 0.02% (`takerFeeRate`) |
+| Funding actual | `/openApi/swap/v2/quote/fundingRate` ✔ funciona |
+| Historial de funding | **No se encontró endpoint público** (se intenta automáticamente; si no existe se reporta, no se inventa) |
+| Universo | ~1320 contratos perpetuos, ~939 tickers con volumen |
+
+## 🗺️ Fases del proyecto
+
+| Fase | Estado | Contenido |
+|---|---|---|
+| **1. Datos** | ✅ | Cliente con rate limiter, universo líquido (volumen/spread configurables), descarga paginada ≥12 meses a Parquet, indicadores, tests |
+| **2. Backtest** | ✅ | Velas reales, comisiones taker reales (0.05%) + slippage + funding, entrada en apertura de la vela siguiente, stop y objetivo en la misma vela = STOP, ajuste 70% / validación 30%, métricas (ops, % aciertos, PF, media R, caída máx). Si ninguna estrategia gana en el 30% final tras costes → se reporta y el bot NO envía señales de ella |
+| **3. Señales** | ✅ | Señales a Telegram (par, lado, entrada, stop, TP1, TP2, motivo, hora, tamaño con riesgo 1% y máx. 2x), sin repetidas (UNIQUE SQLite), máximo diario, SQLite en volumen Railway, resumen semanal |
+| **4. Despliegue** | ✅ | `Procfile` + `railway.json` (worker 24/7 con reinicio automático) y pasos GitHub/Railway abajo |
+
+## 🚀 Cómo se usa (orden real)
+
+```bash
+pip install -r requirements.txt
+
+# 1) DATOS: universo y velas (≥12 meses cuando existen)
+python descargar_datos.py universo --top 20
+python descargar_datos.py velas --symbol BTC-USDT --intervalos 1h,4h,5m --meses 12
+
+# 2) BACKTEST: informe con costes y validación 70/30
+python backtest.py --symbol BTC-USDT --meses 12
+#    -> muestra ops, % aciertos, PF, media R, caída máx en ajuste y validación
+#    -> guarda datos/informe_backtest.json
+#    -> si NINGUNA estrategia gana en el 30% final: te lo dice y el bot no la envía
+
+# 3) SEÑALES 24/7 (necesita TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID)
+python main.py
+
+# Tests
+python -m unittest discover -s tests -v
+```
+
+## 🚂 Despliegue GitHub + Railway (24/7)
+
+1. **GitHub**: crea un repositorio (privado) y sube estos archivos. El `.gitignore`
+   excluye `.env` y `datos/` (no se suben claves ni velas).
+   ```bash
+   git init
+   git add .
+   git commit -m "Bot de señales BingX"
+   git remote add origin https://github.com/TU_USUARIO/TU_REPO.git
+   git push -u origin main
+   ```
+2. **Railway**: [railway.app](https://railway.app) → *New Project* →
+   *Deploy from GitHub repo* → elige el repositorio.
+3. **Variables** del servicio (pestaña Variables):
+   - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
+   - `CAPITAL_USDT`, `RIESGO_PCT`, `APALANCAMIENTO_MAX`, `MAX_SENALES_DIA`,
+     `TOP_N_SENALES`, `SCAN_INTERVAL`, `MIN_QUOTE_VOLUME`, `MAX_SPREAD_PCT`,
+     `UNIVERSO_MODO` (`liquido` o `todos`)
+4. **Volumen** (para que SQLite sobreviva a los redepliegues): en el servicio,
+   *Settings → Volumes → New Volume*, móntalo en `/data` y pon
+   `DB_PATH=/data/senales.db` y `DATA_DIR=/data`.
+5. Railway ejecuta `python main.py` (Procfile/railway.json) con reinicio
+   automático (`ALWAYS`). Al arrancar recibirás "🤖 Bot de señales iniciado".
+6. **Importante**: el informe de backtest debe existir en el volumen. O bien
+   ejecuta el backtest localmente y sube `datos/informe_backtest.json` al
+   volumen, o añade un *job* periódico en Railway con
+   `startCommand: python backtest.py --symbol BTC-USDT --meses 12`.
+   Sin informe validado, el bot avisa por Telegram y no envía señales.
+
+## 📈 Estrategias a comparar (fase 2)
+
+1. **Tendencia 1h/4h**: ruptura de máximos/mínimos de N velas, filtro EMA 200,
+   stop por ATR, mitad en TP1 (1R) y resto en TP2 (2R).
+2. **Tus estrategias** (portadas de `bingx-telegram-bot/strategy.py`, en su
+   temporalidad original 5m): Failed Breakout del nivel diario y Trampa de
+   Liquidez.
+3. Pocos parámetros para no sobreajustar.
+
+## 🚀 Fase 1 en uso
+
+```bash
+pip install -r requirements.txt
+
+# Ver el universo líquido (top 20 por volumen)
+python descargar_datos.py universo --top 20
+
+# Descargar 12 meses de velas cerradas
+python descargar_datos.py velas --symbol BTC-USDT,ETH-USDT --intervalos 1h,4h --meses 12
+python descargar_datos.py velas --top 10 --intervalos 1h --meses 12   # los 10 más líquidos
+
+# Funding actual + intento de historial (resultado real)
+python descargar_datos.py funding --symbol BTC-USDT
+
+# Qué hay descargado
+python descargar_datos.py estado
+
+# Tests
+python -m unittest discover -s tests -v
+```
+
+Las velas se guardan en `datos/parquet/SIMBOLO_INTERVALO.parquet`
+(carpeta excluida de Git por `.gitignore`).
+
+## ⚙️ Configuración (`.env`)
+
+Copia `.env.example` a `.env`. Parámetros principales:
+
+| Variable | Default | Descripción |
+|---|---|---|
+| `MIN_QUOTE_VOLUME` | `5000000` | Volumen 24h mínimo (USDT) |
+| `MAX_SPREAD_PCT` | `0.10` | Spread bid/ask máximo (%) |
+| `TOP_N` | `0` | 0 = todos los aprobados; N = solo los N más líquidos |
+| `RATE_POR_SEGUNDO` | `15` | Tasa del limitador (margen bajo el límite real) |
+| `MESES_DESCARGA` | `12` | Historial por defecto |
+
+## 🧪 Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Cubren: rate limiter (reloj inyectado, sin esperas reales), filtros de
+universo, normalización/deduplicación/vela-en-formación/Parquet y valores
+conocidos de indicadores.
+
+## ⚠️ Aviso
+
+Esto es una herramienta de análisis, **no asesoramiento financiero**. Las
+señales pueden fallar; opera con riesgo limitado y bajo tu responsabilidad.
