@@ -1,4 +1,4 @@
-# 🤖 BingX Señales Bot
+﻿# 🤖 BingX Señales Bot
 
 Bot en Python que analiza **todos los futuros perpetuos USDT de BingX** y envía
 señales a **Telegram** para abrir trades **manualmente con órdenes límite**.
@@ -54,7 +54,7 @@ python backtest.py --symbol BTC-USDT --meses 12
 python main.py
 
 # Tests
-python -m unittest discover -s tests -v
+python -m unittest discover -p "test_*.py" -v
 ```
 
 ## 🚂 Despliegue GitHub + Railway (24/7)
@@ -114,7 +114,7 @@ python descargar_datos.py funding --symbol BTC-USDT
 python descargar_datos.py estado
 
 # Tests
-python -m unittest discover -s tests -v
+python -m unittest discover -p "test_*.py" -v
 ```
 
 Las velas se guardan en `datos/parquet/SIMBOLO_INTERVALO.parquet`
@@ -135,12 +135,31 @@ Copia `.env.example` a `.env`. Parámetros principales:
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests -v
+python -m unittest discover -p "test_*.py" -v
 ```
 
 Cubren: rate limiter (reloj inyectado, sin esperas reales), filtros de
-universo, normalización/deduplicación/vela-en-formación/Parquet y valores
-conocidos de indicadores.
+universo, normalización/deduplicación/vela-en-formación/Parquet, valores
+conocidos de indicadores y ranking de señales (score_setup).
+
+## 🏆 TOP del ciclo (TOP_SENALES_CICLO)
+
+Cada barrido ya **no envía señal por señal**: primero recolecta TODAS las
+candidatas del ciclo, las puntúa con `estrategias.score_setup()` (score
+0–100) y **solo envía las N mejores** (default `TOP_SENALES_CICLO=3`;
+`0` = enviar todas).
+
+| Componente | Puntos | Qué mide |
+|---|---|---|
+| Volumen | 30 | Volumen de la vela señal vs SMA20 (tope 2×) |
+| Tendencia | 30 | Cierre a favor de EMA200 (15) + fuerza ADX (15, tope 40) |
+| Cierre de vela | 20 | Convicción: dónde cierra dentro del rango (tope a favor) |
+| Momentum RSI | 20 | RSI14 a favor, con castigo en sobrecompra/sobreventa extremo |
+
+- El mensaje de Telegram incluye medalla (🥇🥈🥉), posición TOP y el score.
+- Las candidatas que **no** entraron al top NO se guardan en SQLite: se
+  re-evalúan en el siguiente barrido (no se pierden).
+- El tope diario (`MAX_SENALES_DIA`) se aplica después del ranking.
 
 ## ⚠️ Aviso
 

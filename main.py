@@ -88,12 +88,16 @@ class BotSenales:
         return cantidad, nocional, apal
 
     def mensaje(self, symbol, nombre, lado, entrada, stop, tp1, tp2,
-                cantidad, nocional, apal, motivo, vela_ts, intervalo) -> str:
+                cantidad, nocional, apal, motivo, vela_ts, intervalo,
+                rank=0, score=0.0) -> str:
         emoji = "🟢" if lado == "LONG" else "🔴"
         fecha = datetime.fromtimestamp(vela_ts / 1000, tz=timezone.utc)
         dirn = 1 if lado == "LONG" else -1
         rr = abs(tp2 - entrada) / abs(entrada - stop) if entrada != stop else 0
+        medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(rank, "🏅")
+        top_line = f"{medal} <b>TOP {rank} · score {score:.1f}/100</b>\n" if rank else ""
         return (
+            f"{top_line}"
             f"{emoji} <b>SEÑAL {lado}</b> — {symbol}\n"
             f"📈 Estrategia: {NOMBRE_STRATEGIES.get(nombre, nombre)} "
             f"(validada ✅ en el 30% final)\n"
@@ -139,7 +143,8 @@ class BotSenales:
                 continue
 
         hoy = inicio_dia_utc()
-        n_nuevas = 0
+        candidatas = []          # señales nuevas encontradas este ciclo (sin enviar)
+        vistas = set()           # anti-duplicado dentro del ciclo
         for sym in syms:
             if not self.running:
                 break
@@ -158,37 +163,68 @@ class BotSenales:
                     setups = [s for s in fn(df) if s["i"] == len(df) - 1]
                     for st in setups:
                         vela_ts = int(df["time"].iloc[-1])
+                        clave = (sym, nombre, st["lado"], vela_ts)
+                        if clave in vistas:
+                            continue
                         if self.db.senal_existe(sym, nombre, st["lado"], vela_ts):
+                            vistas.add(clave)
                             continue
                         entrada = float(df["close"].iloc[-1])
                         stop = float(st["stop"])
                         riesgo = abs(entrada - stop)
                         if riesgo <= 0:
                             continue
-                        dirn = 1 if st["lado"] == "LONG" else -1
-                        tp1 = entrada + dirn * riesgo * 1.0
-                        tp2 = entrada + dirn * riesgo * 2.0
-                        cantidad, nocional, apal = self.tamaño(riesgo, entrada)
-                        if self.db.senal_hoy(hoy) >= self.cfg.max_senales_dia:
-                            if self.aviso != "cap":
-                                self.tg.send(f"🛑 Tope diario de {self.cfg.max_senales_dia} "
-                                             "señales alcanzado; no envío más hoy.")
-                                self.aviso = "cap"
-                            return
-                        nueva = self.db.guardar_senal(
-                            sym, nombre, st["lado"], entrada, stop, tp1, tp2,
-                            cantidad, nocional, st.get("motivo", ""), vela_ts)
-                        if nueva:
-                            self.tg.send(self.mensaje(sym, nombre, st["lado"], entrada,
-                                                      stop, tp1, tp2, cantidad, nocional,
-                                                      apal, st.get("motivo", ""),
-                                                      vela_ts, intervalo))
-                            n_nuevas += 1
-                            log.info("Señal nueva %s %s %s", sym, nombre, st["lado"])
+                        vistas.add(clave)
+                        score = estrategias.score_setup(df, st["i"], st["lado"])
+                        candidatas.append({
+                            "sym": sym, "nombre": nombre, "intervalo": intervalo,
+                            "lado": st["lado"], "entrada": entrada, "stop": stop,
+                            "riesgo": riesgo, "vela_ts": vela_ts,
+                            "motivo": st.get("motivo", ""), "score": score,
+                        })
             except BingXError as exc:
                 log.warning("%s: error de API: %s", sym, exc)
             except Exception:
                 log.exception("%s: error inesperado", sym)
+
+        # ── TOP del ciclo: rankear por score y enviar SOLO las mejores ──
+        candidatas.sort(key=lambda c: c["score"], reverse=True)
+        n_top = self.cfg.top_senales_ciclo
+        top = candidatas if n_top <= 0 else candidatas[:n_top]
+        descartadas = len(candidatas) - len(top)
+        if descartadas > 0:
+            log.info("TOP %d del ciclo; %d candidatas descartadas "
+                     "(peor score enviado: %.1f)", len(top), descartadas,
+                     top[-1]["score"] if top else 0.0)
+
+        n_nuevas = 0
+        for rank, cand in enumerate(top, start=1):
+            if not self.running:
+                break
+            dirn = 1 if cand["lado"] == "LONG" else -1
+            tp1 = cand["entrada"] + dirn * cand["riesgo"] * 1.0
+            tp2 = cand["entrada"] + dirn * cand["riesgo"] * 2.0
+            cantidad, nocional, apal = self.tamaño(cand["riesgo"], cand["entrada"])
+            if self.db.senal_hoy(hoy) >= self.cfg.max_senales_dia:
+                if self.aviso != "cap":
+                    self.tg.send(f"🛑 Tope diario de {self.cfg.max_senales_dia} "
+                                 "señales alcanzado; no envío más hoy.")
+                    self.aviso = "cap"
+                break
+            nueva = self.db.guardar_senal(
+                cand["sym"], cand["nombre"], cand["lado"], cand["entrada"],
+                cand["stop"], tp1, tp2, cantidad, nocional, cand["motivo"],
+                cand["vela_ts"])
+            if nueva:
+                self.tg.send(self.mensaje(
+                    cand["sym"], cand["nombre"], cand["lado"], cand["entrada"],
+                    cand["stop"], tp1, tp2, cantidad, nocional, apal,
+                    cand["motivo"], cand["vela_ts"], cand["intervalo"],
+                    rank=rank, score=cand["score"]))
+                n_nuevas += 1
+                log.info("TOP %d señal nueva %s %s %s score %.1f",
+                         rank, cand["sym"], cand["nombre"], cand["lado"],
+                         cand["score"])
         if n_nuevas:
             log.info("Barrido: %d señales nuevas", n_nuevas)
         self._seguimiento_resultados(precios)

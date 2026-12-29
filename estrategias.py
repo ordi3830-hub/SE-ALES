@@ -13,7 +13,7 @@ escáner de señales entran en la APERTURA de la vela siguiente.
 import numpy as np
 import pandas as pd
 
-from indicadores import atr, ema, sma
+from indicadores import adx, atr, ema, rsi, sma
 
 
 # ───────────────────────── A) TENDENCIA ─────────────────────────
@@ -109,3 +109,73 @@ def setups_usuario(df: pd.DataFrame, lookback: int = 20, vol_mult_fb: float = 1.
                 out.append({"i": i, "lado": "SHORT", "stop": hi_ + margen * ai,
                             "motivo": f"Trampa: barre el máximo de {lookback} velas ({hin:.6g}) y pierde"})
     return out
+
+
+# ───────────────────── RANKING DE SEÑALES (TOP del ciclo) ─────────────────────
+def score_setup(df: pd.DataFrame, i: int, lado: str) -> float:
+    """
+    Puntúa la calidad de un setup (0-100) para rankear las mejores señales
+    de cada ciclo. Componentes:
+
+      1. Volumen (30 pts): volumen de la vela señal vs SMA20 (tope 2x).
+      2. Tendencia (30 pts): cierre a favor de EMA200 (15) + ADX >= 25
+         (fuerza de tendencia, 15).
+      3. Cierre de vela (20 pts): dónde cierra dentro del rango de la vela
+         (cierre cerca del extremo a favor = convicción).
+      4. Momentum RSI (20 pts): RSI14 a favor de la dirección, con castigo
+         en extremos (sobrecompra/sobreventa pueden anticipar agotamiento).
+
+    Cuanto más alto, mejor señal. Devuelve 0.0 si faltan datos.
+    """
+    try:
+        n = len(df)
+        if n < 60 or i < 0 or i >= n:
+            return 0.0
+        c = df["close"]
+        e200 = ema(c, 200).iloc[i]
+        a14 = atr(df, 14).iloc[i]
+        adx14 = adx(df, 14).iloc[i]
+        r = rsi(c, 14).iloc[i]
+        vm = sma(df["volume"], 20).iloc[i]
+        dirn = 1.0 if lado == "LONG" else -1.0
+        score = 0.0
+
+        # 1) Volumen (30 pts, tope 2x la media)
+        if vm == vm and vm > 0:
+            ratio = float(df["volume"].iloc[i]) / float(vm)
+            score += 30.0 * min(ratio / 2.0, 1.0)
+
+        # 2) Tendencia (30 pts): EMA200 a favor + ADX fuerte
+        if e200 == e200:
+            cierre = float(c.iloc[i])
+            if (lado == "LONG" and cierre > float(e200)) or \
+               (lado == "SHORT" and cierre < float(e200)):
+                score += 15.0
+        if adx14 == adx14:
+            score += 15.0 * min(float(adx14) / 40.0, 1.0)
+
+        # 3) Cierre de vela dentro del rango (20 pts)
+        hi_ = float(df["high"].iloc[i])
+        lo_ = float(df["low"].iloc[i])
+        if hi_ > lo_:
+            cierre = float(c.iloc[i])
+            pos = (cierre - lo_) / (hi_ - lo_)  # 0abajo..1arriba
+            conviccion = pos if lado == "LONG" else (1.0 - pos)
+            score += 20.0 * max(0.0, min(conviccion, 1.0))
+
+        # 4) Momentum RSI (20 pts), castigo en extremos
+        if r == r:
+            r = float(r)
+            if lado == "LONG":
+                if 55.0 <= r <= 75.0:
+                    score += 20.0
+                elif 50.0 <= r < 55.0 or 75.0 < r <= 80.0:
+                    score += 10.0
+            else:
+                if 25.0 <= r <= 45.0:
+                    score += 20.0
+                elif 45.0 < r <= 50.0 or 20.0 <= r < 25.0:
+                    score += 10.0
+        return round(min(score, 100.0), 1)
+    except (IndexError, KeyError, TypeError, ValueError):
+        return 0.0

@@ -48,3 +48,17 @@ def adx(df: pd.DataFrame, length: int = 14) -> pd.Series:
 def roc(close: pd.Series, length: int) -> pd.Series:
     """Cambio porcentual a `length` velas (como ta.roc)."""
     return (close / close.shift(length) - 1) * 100
+
+
+def rsi(close: pd.Series, length: int = 14) -> pd.Series:
+    """RSI de Wilder, como ta.rsi() en Pine."""
+    delta = close.diff()
+    gain = delta.clip(lower=0.0)
+    loss = -delta.clip(upper=0.0)
+    avg_gain = gain.ewm(alpha=1.0 / length, adjust=False, min_periods=length).mean()
+    avg_loss = loss.ewm(alpha=1.0 / length, adjust=False, min_periods=length).mean()
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    out = 100.0 - 100.0 / (1.0 + rs)
+    # avg_loss == 0 con ganancias -> RSI 100 (como Pine)
+    out = out.where(avg_loss != 0.0, 100.0)
+    return out.where(avg_gain.notna() | avg_loss.notna(), np.nan)

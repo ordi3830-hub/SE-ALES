@@ -60,6 +60,7 @@ class Config:
     riesgo_pct: float = 1.0                 # % arriesgado por señal
     apal_max: float = 2.0                   # apalancamiento nocional máximo (2x)
     max_senales_dia: int = 10               # tope diario de señales
+    top_senales_ciclo: int = 3              # mejores señales por ciclo (0 = todas)
     scan_interval: int = 300                # segundos entre barridos
     top_n_senales: int = 30                 # símbolos escaneados para señales
     universo_modo: str = "liquido"          # "liquido" (filtrado) | "todos" (todo el exchange)
@@ -86,6 +87,7 @@ class Config:
             riesgo_pct=max(0.1, _f("RIESGO_PCT", 1.0)),
             apal_max=max(1.0, _f("APALANCAMIENTO_MAX", 2.0)),
             max_senales_dia=max(1, _i("MAX_SENALES_DIA", 10)),
+            top_senales_ciclo=max(0, _i("TOP_SENALES_CICLO", 3)),
             scan_interval=max(60, _i("SCAN_INTERVAL", 300)),
             top_n_senales=max(0, _i("TOP_N_SENALES", 30)),
             universo_modo=_s("UNIVERSO_MODO", "liquido").strip().lower(),
