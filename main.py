@@ -73,9 +73,14 @@ class BotSenales:
             return {}
         try:
             with open(ruta, encoding="utf-8") as f:
-                return json.load(f)
+                informe = json.load(f)
         except (ValueError, OSError):
             return {}
+        if informe.get("version_estrategias") != estrategias.VERSION:
+            log.info("Informe de backtest de una versión anterior de las "
+                     "estrategias: se ignora")
+            return {}
+        return informe
 
     def _guardar_informe(self, informe: dict):
         ruta = Path(self.cfg.data_dir) / "informe_backtest.json"
@@ -109,6 +114,7 @@ class BotSenales:
                 backtest_mod.SLIPPAGE_DEF, backtest_mod.FUNDING_8H_DEF)
             informe = {
                 "generado_ts": int(time.time()),
+                "version_estrategias": estrategias.VERSION,
                 "symbol": self.cfg.backtest_symbol,
                 "meses": self.cfg.backtest_meses,
                 "fee": backtest_mod.FEE_TAKER,
@@ -231,7 +237,8 @@ class BotSenales:
                 if self.validadas.get("tendencia_4h"):
                     planes.append(("tendencia_4h", "4h", 260, estrategias.setups_tendencia))
                 if self.validadas.get("usuario_5m"):
-                    planes.append(("usuario_5m", "5m", 300, estrategias.setups_usuario))
+                    # 600 velas (50 h): incluye siempre el día anterior completo
+                    planes.append(("usuario_5m", "5m", 600, estrategias.setups_usuario))
                 for nombre, intervalo, limit, fn in planes:
                     df = ultimas_velas(self.client, sym, intervalo, limit)
                     if df is None or len(df) < 60:
@@ -283,11 +290,11 @@ class BotSenales:
             tp1 = cand["entrada"] + dirn * cand["riesgo"] * 1.0
             tp2 = cand["entrada"] + dirn * cand["riesgo"] * 2.0
             cantidad, nocional, apal = self.tamaño(cand["riesgo"], cand["entrada"])
-            if self.db.senal_hoy(hoy) >= self.cfg.max_senales_dia:
-                if self.aviso != "cap":
+            if self.db.senales_hoy(hoy) >= self.cfg.max_senales_dia:
+                if self.aviso != f"cap-{hoy}":
                     self.tg.send(f"🛑 Tope diario de {self.cfg.max_senales_dia} "
                                  "señales alcanzado; no envío más hoy.")
-                    self.aviso = "cap"
+                    self.aviso = f"cap-{hoy}"
                 break
             nueva = self.db.guardar_senal(
                 cand["sym"], cand["nombre"], cand["lado"], cand["entrada"],
@@ -315,9 +322,11 @@ class BotSenales:
             if not precio:
                 continue
             long = s["lado"] == "LONG"
+            parcial = s["estado"] == "parcial_ok"
+            stop = s["entrada"] if parcial else s["stop"]  # tras TP1, stop a entrada
             estado = None
-            if (long and precio <= s["stop"]) or (not long and precio >= s["stop"]):
-                estado = "perdida"
+            if (long and precio <= stop) or (not long and precio >= stop):
+                estado = "parcial_cerrada" if parcial else "perdida"
             elif (long and precio >= s["tp2"]) or (not long and precio <= s["tp2"]):
                 estado = "ganada"
             elif (long and precio >= s["tp1"]) or (not long and precio <= s["tp1"]):

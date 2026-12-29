@@ -248,6 +248,7 @@ def main():
                                    args.fee, args.slip, args.funding)
 
     informe = {"generado_ts": int(time.time()), "symbol": symbol,
+               "version_estrategias": estrategias.VERSION,
                "meses": args.meses, "fee": args.fee, "slip": args.slip,
                "funding_8h": args.funding,
                "nota_funding": ("Funding como constante: BingX no expone endpoint "

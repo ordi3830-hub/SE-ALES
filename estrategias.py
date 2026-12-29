@@ -15,6 +15,9 @@ import pandas as pd
 
 from indicadores import adx, atr, ema, rsi, sma
 
+# Súbelo si cambia la lógica de entrada: obliga a repetir el backtest.
+VERSION = 2
+
 
 # ───────────────────────── A) TENDENCIA ─────────────────────────
 def setups_tendencia(df: pd.DataFrame, n_break: int = 20, ema_len: int = 200,
@@ -62,7 +65,7 @@ def setups_usuario(df: pd.DataFrame, lookback: int = 20, vol_mult_fb: float = 1.
     hi_n = h.shift(1).rolling(lookback).max()
 
     # Máximo/mínimo del día ANTERIOR para cada vela (fechas UTC)
-    fechas = pd.to_datetime(df["time"], unit="ms", utc=True).dt.normalize()
+    fechas = pd.to_datetime(df["time"], unit="ms").dt.normalize()  # UTC sin zona
     tmp = pd.DataFrame({"f": fechas.values, "h": h.values, "l": l.values})
     daily = tmp.groupby("f", sort=True).agg(hh=("h", "max"), ll=("l", "min"))
     idx_map = {f: i for i, f in enumerate(daily.index)}
