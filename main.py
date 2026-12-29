@@ -20,6 +20,7 @@ from pathlib import Path
 
 from bingx_client import BingXClient, BingXError, interval_ms
 from config import Config
+import backtest as backtest_mod
 import estrategias
 import universo
 import velas
@@ -64,6 +65,7 @@ class BotSenales:
         self.validadas = {n: bool(r.get("pasa")) for n, r in
                           self.informe.get("estrategias", {}).items()}
         self.aviso = ""
+        self._auto_bt_intentado = False
 
     def _cargar_informe(self) -> dict:
         ruta = Path(self.cfg.data_dir) / "informe_backtest.json"
@@ -74,6 +76,62 @@ class BotSenales:
                 return json.load(f)
         except (ValueError, OSError):
             return {}
+
+    def _guardar_informe(self, informe: dict):
+        ruta = Path(self.cfg.data_dir) / "informe_backtest.json"
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        with open(ruta, "w", encoding="utf-8") as f:
+            json.dump(informe, f, ensure_ascii=False, indent=2)
+
+    def _garantir_informe(self) -> bool:
+        """Asegura que exista informe de backtest con al menos una estrategia
+        validada. Si el informe FALTA por completo y AUTO_BACKTEST=true, lo
+        genera automáticamente (descarga de velas + backtest 70/30 con costes
+        reales), una sola vez por proceso. Si el informe existe pero ninguna
+        estrategia pasa, NO se repite (el backtest daría el mismo resultado):
+        hay que re-validar con otros parámetros o datos.
+        Devuelve True si hay alguna estrategia validada."""
+        if self.informe and any(self.validadas.values()):
+            return True
+        if not self.cfg.auto_backtest or self.informe or self._auto_bt_intentado:
+            return False
+        self._auto_bt_intentado = True
+        log.info("Falta informe de backtest: generándolo automáticamente "
+                 "(%s, %d meses)...", self.cfg.backtest_symbol,
+                 self.cfg.backtest_meses)
+        self.tg.send(f"🧮 <b>Generando informe de backtest automático</b> "
+                     f"({self.cfg.backtest_symbol}, {self.cfg.backtest_meses} meses). "
+                     f"Puede tardar unos minutos...")
+        try:
+            resultados = backtest_mod.ejecutar_backtest(
+                self.client, self.cfg, self.cfg.backtest_symbol,
+                self.cfg.backtest_meses, backtest_mod.FEE_TAKER,
+                backtest_mod.SLIPPAGE_DEF, backtest_mod.FUNDING_8H_DEF)
+            informe = {
+                "generado_ts": int(time.time()),
+                "symbol": self.cfg.backtest_symbol,
+                "meses": self.cfg.backtest_meses,
+                "fee": backtest_mod.FEE_TAKER,
+                "slip": backtest_mod.SLIPPAGE_DEF,
+                "funding_8h": backtest_mod.FUNDING_8H_DEF,
+                "nota_funding": ("Funding como constante: BingX no expone endpoint "
+                                 "público de historial (verificado por sondeo)."),
+                "estrategias": resultados,
+                "auto_generado": True,
+            }
+            self._guardar_informe(informe)
+            self.informe = informe
+            self.validadas = {n: bool(r.get("pasa")) for n, r in resultados.items()}
+            lineas = [f"· {NOMBRE_STRATEGIES.get(n, n)}: "
+                      f"{'✅ validada' if r.get('pasa') else '❌ NO validada'}"
+                      for n, r in resultados.items()]
+            self.tg.send("🧮 <b>Backtest automático completado</b>\n" + "\n".join(lineas))
+            log.info("Informe automático generado: %s", resultados)
+            return any(self.validadas.values())
+        except Exception:
+            log.exception("Error generando el backtest automático")
+            self.tg.send("⚠️ Error generando el backtest automático; revisa los logs.")
+            return False
 
     def tamaño(self, riesgo: float, entrada: float):
         """Riesgo 1% del capital; nocional limitado a 2x (apalancamiento máx.)."""
@@ -116,31 +174,49 @@ class BotSenales:
         )
 
     def scan_once(self):
-        if not self.informe or not any(self.validadas.values()):
-            msg = ("⚠️ El bot NO enviará señales: falta el informe de backtest "
-                   "(ejecuta `python backtest.py --symbol BTC-USDT`) o ninguna "
-                   "estrategia pasó la validación del 30% final tras costes.")
-            if self.aviso != msg:
-                self.tg.send(msg)
-                self.aviso = msg
+        if not self.cfg.requiere_backtest:
+            # BYPASS explícito (REQUIERE_BACKTEST=false): se activan todas las
+            # estrategias SIN validación de backtest. Bajo responsabilidad del
+            # usuario: las señales no fueron validadas tras costes.
+            self.validadas = {n: True for n in NOMBRE_STRATEGIES}
+        elif not self.informe or not any(self.validadas.values()):
+            if not self._garantir_informe():
+                msg = ("⚠️ El bot NO enviará señales: falta el informe de backtest "
+                       "y no se pudo generar automáticamente (revisa AUTO_BACKTEST / "
+                       "BACKTEST_SYMBOL / BACKTEST_MESES, o ejecuta "
+                       "`python backtest.py --symbol BTC-USDT`), o ninguna estrategia "
+                       "pasó la validación del 30% final tras costes. "
+                       "Para enviar señales SIN validación pon REQUIERE_BACKTEST=false.")
+                if self.aviso != msg:
+                    self.tg.send(msg)
+                    self.aviso = msg
             return
 
         contracts = self.client.contracts()
         tickers = self.client.tickers()
-        if self.cfg.universo_modo == "todos":
-            # Modo "todos": TODOS los perpetuos USDT activos del exchange
-            syms = universo.todos(contracts)
-            log.info("UNIVERSO_MODO=todos: %s perpetuos USDT activos", len(syms))
-        else:
-            cfg_uni = Config.from_env()
-            cfg_uni.top_n = self.cfg.top_n_senales
-            syms, _ = universo.construir(contracts, tickers, cfg_uni)
         precios = {}
+        vol24h = {}
         for t in tickers:
             try:
                 precios[t.get("symbol")] = float(t.get("lastPrice") or 0)
             except (TypeError, ValueError):
                 continue
+            try:
+                vol24h[t.get("symbol")] = float(t.get("quoteVolume") or 0)
+            except (TypeError, ValueError):
+                continue
+        if self.cfg.universo_modo == "todos":
+            # Modo "todos": TODOS los perpetuos USDT activos del exchange,
+            # ordenados por volumen 24h (los más líquidos primero: si un
+            # barrido se trunca, nunca se pierden los mejores pares).
+            syms = universo.todos(contracts)
+            syms.sort(key=lambda s: -vol24h.get(s, 0.0))
+            log.info("UNIVERSO_MODO=todos: %s perpetuos USDT activos "
+                     "(ordenados por volumen 24h)", len(syms))
+        else:
+            cfg_uni = Config.from_env()
+            cfg_uni.top_n = self.cfg.top_n_senales
+            syms, _ = universo.construir(contracts, tickers, cfg_uni)
 
         hoy = inicio_dia_utc()
         candidatas = []          # señales nuevas encontradas este ciclo (sin enviar)
@@ -196,6 +272,8 @@ class BotSenales:
             log.info("TOP %d del ciclo; %d candidatas descartadas "
                      "(peor score enviado: %.1f)", len(top), descartadas,
                      top[-1]["score"] if top else 0.0)
+        log.info("Barrido completo: %d símbolos analizados · %d candidatas · "
+                 "TOP %d a enviar", len(syms), len(candidatas), len(top))
 
         n_nuevas = 0
         for rank, cand in enumerate(top, start=1):
@@ -272,11 +350,17 @@ class BotSenales:
         os_signal.signal(os_signal.SIGTERM, self._stop)
         validadas_txt = ", ".join(NOMBRE_STRATEGIES.get(n, n) for n, v in
                                   self.validadas.items() if v) or "NINGUNA"
+        uni_txt = ("TODAS las monedas de BingX (ordenadas por volumen 24h)"
+                   if self.cfg.universo_modo == "todos"
+                   else f"hasta {self.cfg.top_n_senales} símbolos líquidos")
         self.tg.send("🤖 <b>Bot de señales iniciado</b>\n"
                      f"Estrategias validadas activas: {validadas_txt}\n"
-                     f"Universo: hasta {self.cfg.top_n_senales} símbolos líquidos · "
+                     f"Universo: {uni_txt} · "
                      f"capital de referencia {self.cfg.capital_usdt:,.0f} USDT · "
-                     f"riesgo {self.cfg.riesgo_pct}% · máx. {self.cfg.apal_max}x\n"
+                     f"riesgo {self.cfg.riesgo_pct}% · máx. {self.cfg.apal_max}x · "
+                     f"TOP {self.cfg.top_senales_ciclo or 'todas'} señales/ciclo\n"
+                     f"Backtest: {'REQUERIDO' if self.cfg.requiere_backtest else 'OMITIDO (REQUIERE_BACKTEST=false)'}"
+                     f"{' · auto-generación activada' if self.cfg.auto_backtest else ''}\n"
                      "Solo señales: nunca abre órdenes.")
         while self.running:
             inicio = time.time()

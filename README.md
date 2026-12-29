@@ -161,6 +161,59 @@ candidatas del ciclo, las puntúa con `estrategias.score_setup()` (score
   re-evalúan en el siguiente barrido (no se pierden).
 - El tope diario (`MAX_SENALES_DIA`) se aplica después del ranking.
 
+## 🧮 Reparación: informe de backtest automático (Railway)
+
+**Problema**: en Railway el disco es efímero, así que `datos/informe_backtest.json`
+desaparece en cada deploy y el bot se quedaba sin señales ("Estrategias validadas
+activas: NINGUNA").
+
+**Solución** (nuevas variables):
+
+| Variable | Default | Qué hace |
+|---|---|---|
+| `REQUIERE_BACKTEST` | `true` | `true` = exige estrategias validadas; `false` = envía señales SIN validación (bajo tu responsabilidad) |
+| `AUTO_BACKTEST` | `true` | Si el informe falta, el bot lo **genera solo al arrancar** (descarga velas + backtest 70/30 con costes reales; la 1ª vez tarda unos minutos) y te avisa por Telegram |
+| `BACKTEST_SYMBOL` | `BTC-USDT` | Símbolo del backtest automático |
+| `BACKTEST_MESES` | `12` | Meses de histórico |
+
+Flujo al arrancar sin informe:
+1. Telegram: "🧮 Generando informe de backtest automático…"
+2. Descarga 1h/4h/5m y ejecuta el backtest 70/30 de las 3 estrategias
+3. Guarda el informe y avisa: "· Tendencia 1h: ✅ validada · …"
+4. A partir de ahí solo envía señales de estrategias validadas
+
+**Importante en Railway**: monta un **Volume** en `/data` con `DATA_DIR=/data` y
+`DB_PATH=/data/senales.db` para que el informe y las velas NO se re-descarguen
+en cada reinicio. Sin volumen, el bot funciona pero repite el backtest automático
+en cada deploy (unos minutos extra).
+
+**Honestidad de los datos**: la auto-validación usa los mismos costes reales
+(fee taker 0.05%, slippage, funding constante). Si una estrategia no gana en el
+30% final, el bot NO la envía — así sucesivamente: solo se activa lo validado.
+
+## 🌍 Análisis de TODAS las monedas de BingX (default)
+
+`UNIVERSO_MODO=todos` (ahora es el **default**) analiza **todos los perpetuos
+USDT activos** del exchange (~1.300 pares), sin filtros de volumen ni spread:
+
+- Se ordenan por **volumen 24h** (los más líquidos se analizan primero; si un
+  barrido se trunca por reinicio, nunca se pierden los mejores pares).
+- Solo se descargan velas de las estrategias **validadas** por el backtest
+  (las no validadas no consumen peticiones).
+- De todos los hallazgos del barrido, se ranquea por score y **solo se envían
+  las TOP N** (`TOP_SENALES_CICLO=3`), así el Telegram no se inunda.
+
+**Timing recomendado** para el modo `todos`:
+
+| Variable | Recomendado | Por qué |
+|---|---|---|
+| `SCAN_INTERVAL` | `900` (15 min) | Un barrido completo de ~1.300 pares tarda varios minutos |
+| `RATE_POR_SEGUNDO` | `25` | Margen seguro bajo el límite real (~300/10s medido) |
+| `TOP_SENALES_CICLO` | `3` | Solo las mejores señales por barrido |
+
+Si prefieres barridos más rápidos y pares con spreads buenos, pon
+`UNIVERSO_MODO=liquido` + `TOP_N_SENALES=30` (comportamiento anterior).
+
 ## ⚠️ Aviso
 
 Esto es una herramienta de análisis, **no asesoramiento financiero**. Las

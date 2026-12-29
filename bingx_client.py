@@ -116,6 +116,12 @@ class BingXClient:
         data = self._get("/openApi/swap/v2/quote/contracts")
         return data if isinstance(data, list) else []
 
+    def contracts(self) -> list:
+        """Alias en inglés de contratos() — main.py y descargar_datos.py
+        llaman client.contracts(); sin este alias el barrido crasheaba con
+        AttributeError antes de analizar ningún símbolo."""
+        return self.contratos()
+
     def tickers(self) -> list:
         data = self._get("/openApi/swap/v2/quote/ticker")
         return data if isinstance(data, list) else []

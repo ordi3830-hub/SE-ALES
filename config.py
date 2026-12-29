@@ -33,6 +33,13 @@ def _f(key: str, default: float) -> float:
         return default
 
 
+def _bool(key: str, default: bool) -> bool:
+    raw = os.getenv(key)
+    if raw in (None, ""):
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "si", "s", "on")
+
+
 @dataclass
 class Config:
     # Infraestructura
@@ -63,9 +70,14 @@ class Config:
     top_senales_ciclo: int = 3              # mejores señales por ciclo (0 = todas)
     scan_interval: int = 300                # segundos entre barridos
     top_n_senales: int = 30                 # símbolos escaneados para señales
-    universo_modo: str = "liquido"          # "liquido" (filtrado) | "todos" (todo el exchange)
+    universo_modo: str = "todos"            # "todos" (TODAS las monedas) | "liquido" (filtrado)
     # Fase 3: SQLite (volumen de Railway)
     db_path: str = "datos/senales.db"
+    # Fase 3: informe de backtest (validación de estrategias)
+    requiere_backtest: bool = True          # False = enviar señales sin validación (bajo tu responsabilidad)
+    auto_backtest: bool = True             # generar el informe automáticamente si falta
+    backtest_symbol: str = "BTC-USDT"      # símbolo del backtest automático
+    backtest_meses: int = 12               # meses de histórico del backtest automático
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -90,6 +102,10 @@ class Config:
             top_senales_ciclo=max(0, _i("TOP_SENALES_CICLO", 3)),
             scan_interval=max(60, _i("SCAN_INTERVAL", 300)),
             top_n_senales=max(0, _i("TOP_N_SENALES", 30)),
-            universo_modo=_s("UNIVERSO_MODO", "liquido").strip().lower(),
+            universo_modo=_s("UNIVERSO_MODO", "todos").strip().lower(),
             db_path=_s("DB_PATH", "datos/senales.db"),
+            requiere_backtest=_bool("REQUIERE_BACKTEST", True),
+            auto_backtest=_bool("AUTO_BACKTEST", True),
+            backtest_symbol=_s("BACKTEST_SYMBOL", "BTC-USDT").upper() or "BTC-USDT",
+            backtest_meses=max(1, _i("BACKTEST_MESES", 12)),
         )
